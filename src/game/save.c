@@ -1,5 +1,5 @@
 /*
- * Iron Harvest: Advance — SRAM Save/Load Implementation
+ * Iron Harvest: Tactics — Save System Implementation
  */
 
 #include "save.h"
@@ -8,7 +8,6 @@
 static u16 save_checksum(const SaveData *data) {
     const u8 *p = (const u8 *)data;
     u16 sum = 0;
-    /* Skip magic and checksum fields */
     for (int i = 4; i < 4 + 12; i++) {
         sum += p[i];
     }
@@ -16,13 +15,11 @@ static u16 save_checksum(const SaveData *data) {
 }
 
 void save_init(void) {
-    /* Enable SRAM access — wait for 64KB SRAM to stabilize */
     for (volatile int i = 0; i < 10000; i++);
 }
 
 bool save_exists(void) {
     SaveData tmp;
-    /* Read first 4 bytes */
     for (int i = 0; i < 4; i++) {
         ((u8 *)&tmp.magic)[i] = SRAM[i];
     }
@@ -35,14 +32,13 @@ void save_load(SaveData *out) {
     for (int i = 0; i < (int)sizeof(SaveData); i++) {
         dst[i] = src[i];
     }
-    /* Verify checksum */
     if (save_checksum(out) != out->checksum) {
-        /* Corrupt — reset */
         out->magic = SAVE_MAGIC;
         out->version = SAVE_VERSION;
         out->checksum = 0;
-        out->maps_completed = 0;
+        out->chapters_completed = 0;
         out->campaign_progress = 0;
+        out->classic_mode = 0;
     }
 }
 
@@ -68,19 +64,20 @@ u8 save_get_progress(void) {
     return 0;
 }
 
-void save_mark_completed(u8 map_id) {
+void save_mark_completed(u8 chapter_id) {
     SaveData data;
     if (save_exists()) {
         save_load(&data);
     } else {
         data.magic = SAVE_MAGIC;
         data.version = SAVE_VERSION;
-        data.maps_completed = 0;
+        data.chapters_completed = 0;
         data.campaign_progress = 0;
+        data.classic_mode = 0;
     }
-    data.maps_completed |= (1 << map_id);
-    if (map_id >= data.campaign_progress) {
-        data.campaign_progress = map_id + 1;
+    data.chapters_completed |= (1 << chapter_id);
+    if (chapter_id >= data.campaign_progress) {
+        data.campaign_progress = chapter_id + 1;
     }
     save_write(&data);
 }

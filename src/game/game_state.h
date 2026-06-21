@@ -1,5 +1,5 @@
 /*
- * Iron Harvest: Advance — Game State Machine
+ * Iron Harvest: Tactics — Game State Machine
  */
 
 #ifndef GAME_STATE_H
@@ -9,27 +9,20 @@
 
 typedef enum {
     STATE_TITLE = 0,
-    STATE_PLAYING,
-    STATE_PAUSED,
-    STATE_GAME_OVER_WIN,
-    STATE_GAME_OVER_LOSE
+    STATE_BASE_CAMP,
+    STATE_BATTLE,
+    STATE_CHAPTER_INTRO,
+    STATE_SUPPORT_CONVO,
+    STATE_SHOP,
+    STATE_SAVE_LOAD,
+    STATE_GAME_OVER
 } GameState;
 
 void game_state_init(void);
-
-/* Get current state */
 GameState game_state_get(void);
-
-/* Main game loop function — call each frame */
 void game_state_update(void);
-
-/* Render current state */
 void game_state_render(void);
+void game_start_battle(u8 chapter_id);
+void game_return_to_camp(void);
 
-/* Start a new game on the given map (0 = Iron Valley, 1 = Fortress) */
-void game_start_new(u8 map_id);
-
-/* Handle all input for current state */
-void game_state_handle_input(void);
-
-#endif /* GAME_STATE_H */
+#endif /* GAME_STATE_H

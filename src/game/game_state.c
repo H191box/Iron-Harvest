@@ -1,5 +1,6 @@
 /*
- * Iron Harvest: Advance — Game State Implementation
+ * Iron Harvest: Tactics — Game State Implementation
+ * Manages title, base camp, battle, and transitions
  */
 
 #include "game_state.h"
@@ -9,331 +10,293 @@
 #include "tilemap.h"
 #include "sprite_manager.h"
 #include "cursor.h"
-#include "minimap.h"
 #include "text_renderer.h"
 #include "unit.h"
-#include "building.h"
-#include "resource.h"
+#include "movement.h"
 #include "combat.h"
-#include "selection.h"
-#include "command_menu.h"
+#include "battle_system.h"
 #include "hud.h"
-#include "ai_controller.h"
-#include "pathfinding.h"
-#include "map_data.h"
-#include "palettes.h"
-#include "tiles.h"
+#include "enemy_ai.h"
+#include "co_power.h"
+#include "inventory.h"
+#include "terrain.h"
+#include "chapter_data.h"
+#include "level_up.h"
+#include "save.h"
+#include "terrain_tiles.h"
 #include "unit_sprites.h"
-#include "building_sprites.h"
-#include "ui_sprites.h"
+#include "ui_tactical.h"
+#include "palettes.h"
 
 static GameState state ALIGN4 = STATE_TITLE;
-static s16 cam_x ALIGN4 = 0;
-static s16 cam_y ALIGN4 = 0;
-static u8 current_map ALIGN4 = 0;
-static u8 selected_cmd_index ALIGN4 = 0;
+static u8 current_chapter ALIGN4 = 0;
+static u8 camp_cursor ALIGN4 = 0;
+static u8 classic_mode ALIGN4 = 0;
 
-/* Camera scroll speed */
-#define CAM_SCROLL_SPEED 4
-#define CAM_MARGIN 24
+/* Title screen menu */
+static u8 title_cursor ALIGN4 = 0;
+
+GameState game_state_get(void) { return state; }
 
 void game_state_init(void) {
     state = STATE_TITLE;
-}
-
-GameState game_state_get(void) {
-    return state;
-}
-
-void game_start_new(u8 map_id) {
-    current_map = map_id;
-
-    /* Clear everything */
-    spr_clear_all();
-    unit_init();
-    building_init();
-    resource_init();
-    path_init();
-    selection_init();
-    cmd_menu_init();
-    cursor_init();
-
-    /* Load map */
-    map_load(map_id);
-
-    /* Create player HQ */
-    building_create(BLDG_HQ, map_player_start_x(map_id),
-                    map_player_start_y(map_id), FACTION_PLAYER);
-
-    /* Create enemy HQ */
-    building_create(bldg_type_for_faction(BLDG_HQ, FACTION_ENEMY),
-                    map_enemy_start_x(map_id),
-                    map_enemy_start_y(map_id), FACTION_ENEMY);
-
-    /* Add resource deposits from map data */
-    for (int i = 0; i < map_resource_count(map_id); i++) {
-        u8 rx, ry;
-        u16 amount;
-        map_get_resource(map_id, i, &rx, &ry, &amount);
-        resource_add_deposit(rx, ry, amount);
-    }
-
-    /* Give starting workers */
-    u8 px = map_player_start_x(map_id);
-    u8 py = map_player_start_y(map_id);
-    unit_create(UNIT_TYPE_WORKER, px + 2, py, FACTION_PLAYER);
-    unit_create(UNIT_TYPE_WORKER, px, py + 2, FACTION_PLAYER);
-
-    /* Enemy starting workers */
-    u8 ex = map_enemy_start_x(map_id);
-    u8 ey = map_enemy_start_y(map_id);
-    unit_create(UNIT_TYPE_WORKER, ex + 2, ey, FACTION_ENEMY);
-    unit_create(UNIT_TYPE_WORKER, ex, ey + 2, FACTION_ENEMY);
-
-    /* Initialize AI */
-    ai_init(AI_NORMAL);
-
-    /* Center camera on player HQ */
-    cam_x = TILE_TO_PX(px) - (SCREEN_WIDTH / 2);
-    cam_y = TILE_TO_PX(py) - (SCREEN_HEIGHT / 2);
-
-    /* Load all graphics */
-    tiles_load();
-    unit_sprites_load();
-    building_sprites_load();
-    ui_sprites_load();
-    palettes_load();
-
-    state = STATE_PLAYING;
+    current_chapter = 0;
 }
 
 /* ---- Title Screen ---- */
 static void title_update(void) {
-    if (INPUT_START || INPUT_A) {
-        game_start_new(0);
+    if (INPUT_UP && title_cursor > 0) title_cursor--;
+    if (INPUT_DOWN && title_cursor < 2) title_cursor++;
+
+    if (INPUT_A) {
+        switch (title_cursor) {
+            case 0: /* New Game */
+                current_chapter = 0;
+                inventory_init();
+                state = STATE_BASE_CAMP;
+                camp_cursor = 0;
+                break;
+            case 1: /* Continue */
+                if (save_exists()) {
+                    current_chapter = save_get_progress();
+                    if (current_chapter >= MAX_CHAPTERS) current_chapter = 0;
+                    state = STATE_BASE_CAMP;
+                    camp_cursor = 0;
+                }
+                break;
+            case 2: /* Classic Mode toggle */
+                classic_mode = !classic_mode;
+                break;
+        }
     }
 }
 
 static void title_render(void) {
     text_clear_all();
-    text_draw_colored(3, 5, "IRON HARVEST", 1);
-    text_draw_colored(4, 6, "  ADVANCE", 2);
-    text_draw(5, 9, "The First GBA RTS");
-    text_draw(4, 12, "Press START");
-    text_draw(2, 14, "D-Pad:Move Cursor");
-    text_draw(2, 15, "A:Select/Confirm");
-    text_draw(2, 16, "B:Cancel");
-    text_draw(2, 17, "L/R:Cycle Cmds");
-    text_draw_colored(6, 19, "v1.0", 0);
+    text_draw_colored(2, 3, "IRON HARVEST", 1);
+    text_draw_colored(4, 4, "  TACTICS", 4);
+
+    text_draw_colored(6, 3, "--------", 7);
+
+    /* Menu items */
+    const char *items[] = {"New Game", "Continue", "Classic:"};
+    for (int i = 0; i < 3; i++) {
+        u8 pal = (i == title_cursor) ? 4 : 0;
+        text_draw_colored(7, 7 + (u8)i, items[i], pal);
+    }
+
+    /* Classic mode status */
+    text_draw_colored(14, 9, classic_mode ? "ON" : "OFF", classic_mode ? 2 : 3);
+
+    text_draw(5, 13, "D-Pad:Move A:Select");
+    text_draw_colored(7, 16, "v1.0 Tactics", 7);
 }
 
-/* ---- Playing State ---- */
-static void playing_handle_input(void) {
-    /* Cursor movement with D-pad */
-    if (INPUT_UP)    cursor_move(0, -1);
-    if (INPUT_DOWN)  cursor_move(0, 1);
-    if (INPUT_LEFT)  cursor_move(-1, 0);
-    if (INPUT_RIGHT) cursor_move(1, 0);
+/* ---- Base Camp ---- */
+static void camp_update(void) {
+    if (INPUT_UP && camp_cursor > 0) camp_cursor--;
+    if (INPUT_DOWN && camp_cursor < 3) camp_cursor++;
 
-    /* A button */
     if (INPUT_A) {
-        if (cmd_menu_is_active()) {
-            cmd_menu_execute_at_cursor();
-        } else {
-            /* Check if cursor is on a command in bottom bar */
-            u8 cx, cy;
-            cursor_get_pos(&cx, &cy);
-            /* Only select if cursor is in game area (not UI) */
-            if (cy < 15) {
-                selection_select_at_cursor();
-            } else {
-                /* Try to execute command at index */
-                cmd_menu_execute(selected_cmd_index);
-            }
+        switch (camp_cursor) {
+            case 0: /* Start Battle */
+                game_start_battle(current_chapter);
+                break;
+            case 1: /* Shop */
+                state = STATE_SHOP;
+                break;
+            case 2: /* Save */
+                save_mark_completed(current_chapter);
+                state = STATE_SAVE_LOAD;
+                break;
+            case 3: /* Inventory */
+                state = STATE_SAVE_LOAD; /* Stub — reuse */
+                break;
         }
     }
-
-    /* B button — cancel */
     if (INPUT_B) {
-        if (cmd_menu_is_active()) {
-            cmd_menu_cancel_pending();
-        } else {
-            selection_deselect();
-        }
-    }
-
-    /* START — pause */
-    if (INPUT_START) {
-        state = STATE_PAUSED;
-    }
-
-    /* L/R — cycle commands */
-    if (INPUT_L) {
-        if (cmd_menu_is_active() && cmd_menu_current() >= CMD_BUILD_BARRACKS) {
-            cmd_menu_cycle_build(-1);
-        } else if (selected_cmd_index > 0) {
-            selected_cmd_index--;
-        }
-    }
-    if (INPUT_R) {
-        if (cmd_menu_is_active() && cmd_menu_current() >= CMD_BUILD_BARRACKS) {
-            cmd_menu_cycle_build(1);
-        } else {
-            const CmdItem *items;
-            u8 count = cmd_menu_get_items(&items);
-            if (selected_cmd_index < count - 1) {
-                selected_cmd_index++;
-            }
-        }
-    }
-
-    /* SELECT — send worker to harvest at cursor */
-    if (INPUT_SELECT) {
-        Selection *s = selection_get();
-        if (s->type == SEL_UNIT) {
-            Unit *u = selection_get_unit();
-            if (u && u->type == UNIT_TYPE_WORKER) {
-                u8 cx, cy;
-                cursor_get_pos(&cx, &cy);
-                unit_command_harvest(s->unit_id, cx, cy);
-            }
-        }
+        state = STATE_TITLE;
     }
 }
 
-static void playing_update(void) {
-    playing_handle_input();
+static void camp_render(void) {
+    text_clear_all();
+    text_draw_colored(3, 1, "BASE CAMP", 1);
 
-    /* Camera scrolling: follow cursor when near edges */
-    u8 cx, cy;
-    cursor_get_pos(&cx, &cy);
-    s16 cursor_px = TILE_TO_PX(cx);
-    s16 cursor_py = TILE_TO_PX(cy);
+    /* Chapter info */
+    text_draw(1, 3, "Chapter ");
+    text_draw_int(8, 3, (s32)(current_chapter + 1));
+    text_draw(10, 3, ": ");
+    text_draw_colored(12, 3, chapter_name(current_chapter), 4);
 
-    s16 screen_cx = cursor_px - cam_x;
-    s16 screen_cy = cursor_py - cam_y;
+    /* Party roster */
+    text_draw(1, 5, "Party:");
+    text_draw_colored(7, 5, "-----------", 7);
 
-    if (screen_cx < CAM_MARGIN)        cam_x -= CAM_SCROLL_SPEED;
-    if (screen_cx > SCREEN_WIDTH - CAM_MARGIN)  cam_x += CAM_SCROLL_SPEED;
-    if (screen_cy < CAM_MARGIN)        cam_y -= CAM_SCROLL_SPEED;
-    if (screen_cy > SCREEN_HEIGHT - CAM_MARGIN) cam_y += CAM_SCROLL_SPEED;
-
-    /* Clamp camera */
-    s16 max_x = (MAP_WIDTH * TILE_SIZE) - SCREEN_WIDTH;
-    s16 max_y = (MAP_HEIGHT * TILE_SIZE) - SCREEN_HEIGHT;
-    if (max_x < 0) max_x = 0;
-    if (max_y < 0) max_y = 0;
-    cam_x = CLAMP(cam_x, 0, max_x);
-    cam_y = CLAMP(cam_y, 0, max_y);
-
-    /* Update game systems */
-    cursor_update();
-    selection_update();
-    cmd_menu_update();
-    unit_update_all();
-    building_update_all();
-    combat_update_all();
-    ai_update();
-
-    /* Check victory */
-    u8 result = combat_check_victory();
-    if (result == 1) {
-        state = STATE_GAME_OVER_WIN;
-    } else if (result == 2) {
-        state = STATE_GAME_OVER_LOSE;
+    /* Show party members */
+    u8 row = 6;
+    for (int i = 0; i < MAX_UNITS; i++) {
+        Unit *u = unit_get((s8)i);
+        if (u && u->faction == FACTION_PLAYER && u->active && u->state != USTATE_DEAD) {
+            if (row >= 14) break;
+            const ClassDef *cd = class_get(u->class_id);
+            text_draw(2, row, u->name);
+            text_draw(9, row, cd->name);
+            text_draw(16, row, "Lv");
+            text_draw_int(18, row, (s32)u->level);
+            text_draw(20, row, "HP");
+            text_draw_int(22, row, (s32)u->hp);
+            text_draw(24, row, "/");
+            text_draw_int(25, row, (s32)u->max_hp);
+            row++;
+        }
     }
 
-    timer_tick_update();
+    /* Gold */
+    text_draw(1, 15, "Gold:");
+    text_draw_int_colored(6, 15, (s32)inventory_get_gold(), 4);
+
+    /* Menu */
+    const char *menu[] = {"Start Battle", "Shop", "Save", "Items"};
+    for (int i = 0; i < 4; i++) {
+        u8 pal = (i == camp_cursor) ? 4 : 0;
+        text_draw_colored(20, 6 + (u8)i, menu[i], pal);
+    }
+
+    text_draw(5, 18, "A:Select B:Back");
 }
 
-static void playing_render(void) {
+/* ---- Battle State ---- */
+static void battle_update_wrap(void) {
+    battle_update();
+
+    /* Cursor movement in player phase */
+    BattleState bs = battle_get_state();
+    if (bs == BATTLE_PLAYER_PHASE || bs == BATTLE_SHOW_MOVE_RANGE || bs == BATTLE_SHOW_ATTACK_RANGE) {
+        if (INPUT_UP)    cursor_move(0, -1);
+        if (INPUT_DOWN)  cursor_move(0, 1);
+        if (INPUT_LEFT)  cursor_move(-1, 0);
+        if (INPUT_RIGHT) cursor_move(1, 0);
+    }
+
+    /* Check victory/defeat from battle system */
+    if (bs == BATTLE_VICTORY) {
+        if (INPUT_A || INPUT_START) {
+            /* Advance chapter */
+            current_chapter++;
+            if (current_chapter >= MAX_CHAPTERS) {
+                state = STATE_TITLE;
+            } else {
+                state = STATE_BASE_CAMP;
+                camp_cursor = 0;
+            }
+            spr_clear_all();
+        }
+    } else if (bs == BATTLE_DEFEAT) {
+        if (INPUT_A || INPUT_START) {
+            state = STATE_BASE_CAMP;
+            camp_cursor = 0;
+            spr_clear_all();
+        }
+    }
+
+    /* START to end turn early */
+    if (INPUT_START && (bs == BATTLE_PLAYER_PHASE || bs == BATTLE_SHOW_MOVE_RANGE)) {
+        movement_clear();
+        battle_set_selected(-1);
+        battle_end_player_turn();
+    }
+}
+
+static void battle_render_wrap(void) {
     /* Render terrain */
-    tilemap_render(cam_x, cam_y);
-
-    /* Render buildings (on BG1 — but we use sprites for simplicity) */
-    building_render_all(cam_x, cam_y);
+    tilemap_render(0, 0);
 
     /* Render units */
-    unit_render_all(cam_x, cam_y);
+    unit_render_all(0, 0);
 
     /* Render cursor */
-    cursor_render();
+    cursor_render(0, 0);
 
-    /* Update minimap */
-    minimap_update(cam_x, cam_y);
-    minimap_render();
+    /* Render battle UI (forecast, menus, etc.) */
+    battle_render();
 
     /* Render HUD */
     hud_render();
-
-    /* Render command menu */
-    cmd_menu_render();
 
     /* Flush sprites */
     spr_update();
 }
 
-/* ---- Pause Screen ---- */
-static void pause_update(void) {
-    if (INPUT_START || INPUT_B) {
-        state = STATE_PLAYING;
-    }
-    if (INPUT_A) {
-        /* Quit to title */
-        state = STATE_TITLE;
-    }
-}
-
-static void pause_render(void) {
-    text_clear_all();
-    text_draw_colored(8, 7, "PAUSED", 1);
-    text_draw(6, 10, "START: Resume");
-    text_draw(6, 12, "A: Quit to Title");
-}
-
-/* ---- Game Over ---- */
-static void gameover_update(void) {
-    if (INPUT_START || INPUT_A) {
-        state = STATE_TITLE;
-    }
-}
-
-static void gameover_render(void) {
-    text_clear_all();
-    if (state == STATE_GAME_OVER_WIN) {
-        text_draw_colored(5, 6, "VICTORY!", 2);
-        text_draw(3, 9, "The Iron Legion");
-        text_draw(3, 10, "triumphs!");
-    } else {
-        text_draw_colored(4, 6, "DEFEAT!", 1);
-        text_draw(3, 9, "The Solar Empire");
-        text_draw(3, 10, "has conquered!");
-    }
-    text_draw(5, 14, "Press START");
-}
-
-/* ---- Main State Dispatchers ---- */
+/* ---- Main Dispatchers ---- */
 
 void game_state_update(void) {
     switch (state) {
         case STATE_TITLE:         title_update(); break;
-        case STATE_PLAYING:       playing_update(); break;
-        case STATE_PAUSED:        pause_update(); break;
-        case STATE_GAME_OVER_WIN:
-        case STATE_GAME_OVER_LOSE: gameover_update(); break;
+        case STATE_BASE_CAMP:     camp_update(); break;
+        case STATE_BATTLE:        battle_update_wrap(); break;
+        case STATE_SHOP:
+        case STATE_SAVE_LOAD:
+            if (INPUT_B || INPUT_A) {
+                state = STATE_BASE_CAMP;
+                camp_cursor = 0;
+            }
+            text_clear_all();
+            text_draw(5, 8, "Stub Screen");
+            text_draw(5, 10, "Press A/B");
+            break;
+        default: break;
     }
 }
 
 void game_state_render(void) {
     switch (state) {
         case STATE_TITLE:         title_render(); break;
-        case STATE_PLAYING:       playing_render(); break;
-        case STATE_PAUSED:        pause_render(); break;
-        case STATE_GAME_OVER_WIN:
-        case STATE_GAME_OVER_LOSE: gameover_render(); break;
+        case STATE_BASE_CAMP:     camp_render(); break;
+        case STATE_BATTLE:        battle_render_wrap(); break;
+        case STATE_SHOP:
+            text_clear_all();
+            text_draw_colored(4, 3, "SHOP", 4);
+            text_draw(3, 6, "Coming soon!");
+            text_draw(5, 10, "Press A/B");
+            break;
+        case STATE_SAVE_LOAD:
+            text_clear_all();
+            text_draw_colored(4, 3, "ITEMS/SAVE", 4);
+            text_draw(3, 6, "Save slot used!");
+            text_draw(5, 10, "Press A/B");
+            break;
+        default:
+            text_clear_all();
+            text_draw(5, 8, "...");
+            break;
     }
 }
 
-void game_state_handle_input(void) {
-    /* Input is handled in each state's update */
+void game_start_battle(u8 chapter_id) {
+    current_chapter = chapter_id;
+
+    /* Clear sprites and systems */
+    spr_clear_all();
+    unit_init();
+    movement_clear();
+    combat_init();
+    cursor_init();
+
+    /* Load all graphics */
+    terrain_tiles_load();
+    unit_sprites_load();
+    ui_tactical_load();
+    palettes_load();
+
+    /* Init battle */
+    battle_init(chapter_id);
+
+    state = STATE_BATTLE;
+}
+
+void game_return_to_camp(void) {
+    state = STATE_BASE_CAMP;
+    camp_cursor = 0;
+    spr_clear_all();
 }

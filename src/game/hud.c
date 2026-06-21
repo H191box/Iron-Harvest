@@ -1,19 +1,20 @@
 /*
- * Iron Harvest: Advance — HUD Implementation
+ * Iron Harvest: Tactics — HUD Implementation
  */
 
 #include "hud.h"
 #include "text_renderer.h"
-#include "resource.h"
-#include "selection.h"
 #include "unit.h"
-#include "unit_types.h"
-#include "building.h"
-#include "building_types.h"
-#include "timer.h"
+#include "class_data.h"
+#include "inventory.h"
+#include "co_power.h"
+#include "battle_system.h"
+#include "chapter_data.h"
+
+static u8 current_chapter ALIGN4 = 0;
 
 void hud_init(void) {
-    /* Nothing extra needed */
+    current_chapter = 0;
 }
 
 void hud_update(void) {
@@ -21,85 +22,107 @@ void hud_update(void) {
 }
 
 void hud_render(void) {
-    /* Top bar: clear and redraw */
+    /* Top bar (2 tiles = 16px, using 2 rows of 8px text) */
     text_clear(0, 0, 30, 2);
 
-    /* Resource counter */
-    text_draw(5, 0, "Iron:");
-    text_draw_int_colored(10, 0, (s32)resource_get(FACTION_PLAYER), 1);
+    /* Chapter name */
+    text_draw_colored(0, 0, chapter_name(current_chapter), 1);
 
-    /* Game timer */
-    text_draw(20, 0, "Time:");
-    text_draw_int(25, 0, (s32)timer_get_seconds());
+    /* Turn counter */
+    text_draw(16, 0, "Turn:");
+    text_draw_int(21, 0, (s32)battle_get_turn());
 
-    /* Bottom bar: selected entity info */
-    hud_render_selection_info();
+    /* Gold */
+    text_draw(25, 0, "G:");
+    text_draw_int_colored(27, 0, (s32)inventory_get_gold(), 4);
+
+    /* CO Power meter */
+    text_draw(0, 1, "CO:");
+    u8 meter = co_power_meter();
+    text_draw_int(3, 1, (s32)meter);
+    if (co_power_ready()) {
+        text_draw_colored(6, 1, "RDY", 3);
+    }
+
+    /* Player phase indicator */
+    BattleState bs = battle_get_state();
+    if (bs <= BATTLE_SHOW_ACTION_MENU) {
+        text_draw_colored(22, 1, "Player", 3);
+    } else if (bs == BATTLE_ENEMY_PHASE || bs == BATTLE_ENEMY_STEP) {
+        text_draw_colored(22, 1, "Enemy", 2);
+    }
+
+    /* Bottom info bar (3 rows) */
+    text_clear(0, 18, 30, 3);
+
+    s8 sel = battle_get_selected();
+    if (sel >= 0) {
+        hud_render_unit_info(sel);
+    } else {
+        /* Show cursor tile info */
+        u8 cx, cy;
+        cursor_get_pos(&cx, &cy);
+        s8 uid = unit_at(cx, cy);
+        if (uid >= 0) {
+            hud_render_unit_info(uid);
+        } else {
+            text_draw(1, 19, "D-Pad:Move");
+            text_draw(1, 20, "A:Select B:Back");
+        }
+    }
 }
 
-void hud_render_selection_info(void) {
-    text_clear(0, 15, 30, 2);
+void hud_render_unit_info(s8 unit_id) {
+    Unit *u = unit_get(unit_id);
+    if (!u) return;
 
-    Selection *s = selection_get();
+    const ClassDef *cd = class_get(u->class_id);
 
-    if (s->type == SEL_UNIT) {
-        Unit *u = selection_get_unit();
-        if (!u) return;
+    /* Name and class */
+    text_draw(1, 18, u->name);
+    text_draw(9, 18, cd->name);
 
-        const UnitTypeDef *def = unit_type_get(u->type);
-        text_draw(1, 15, def->name);
-        text_draw(8, 15, "HP:");
-        text_draw_int(11, 15, (s32)u->hp);
-        text_draw_colored(14, 15, "/", 0);
-        text_draw_int(15, 15, (s32)u->max_hp);
+    /* Level */
+    text_draw(16, 18, "Lv");
+    text_draw_int(18, 18, (s32)u->level);
 
-        /* State string */
-        const char *state_str = "Idle";
-        switch (u->state) {
-            case UNIT_MOVING:     state_str = "Move"; break;
-            case UNIT_ATTACKING:  state_str = "Attk"; break;
-            case UNIT_HARVESTING: state_str = "Harv"; break;
-            case UNIT_RETURNING:  state_str = "Retn"; break;
-            case UNIT_DYING:      state_str = "Dead"; break;
-            default: break;
-        }
-        text_draw_colored(1, 16, state_str, 1);
+    /* HP */
+    text_draw(1, 19, "HP:");
+    text_draw_int(4, 19, (s32)u->hp);
+    text_draw(7, 19, "/");
+    text_draw_int(8, 19, (s32)u->max_hp);
 
-        /* Carry amount for workers */
-        if (u->type == UNIT_TYPE_WORKER) {
-            text_draw(7, 16, "Carry:");
-            text_draw_int(13, 16, (s32)u->carry_amount);
-        } else {
-            text_draw(7, 16, "ATK:");
-            text_draw_int(11, 16, (s32)u->atk);
-            text_draw(14, 16, "DEF:");
-            text_draw_int(18, 16, (s32)u->def);
-        }
-    } else if (s->type == SEL_BUILDING) {
-        Building *b = selection_get_building();
-        if (!b) return;
+    /* Stats */
+    text_draw(12, 19, "ATK:");
+    text_draw_int(16, 19, (s32)u->atk);
+    text_draw(19, 19, "DEF:");
+    text_draw_int(23, 19, (s32)u->def);
 
-        const BuildingTypeDef *def = bldg_type_get(b->type);
-        text_draw(1, 15, def->name);
+    /* MOV/RNG */
+    text_draw(1, 20, "MOV:");
+    text_draw_int(5, 20, (s32)u->mov);
+    text_draw(8, 20, "RNG:");
+    text_draw_int(12, 20, (s32)u->rng);
 
-        if (!b->is_complete) {
-            text_draw(10, 15, "Building:");
-            /* Progress bar */
-            u8 pct = (u8)((b->build_progress * 10) / b->build_time);
-            text_draw_int(19, 15, (s32)pct);
-            text_draw(20, 15, "0%");
-        } else {
-            text_draw(10, 15, "HP:");
-            text_draw_int(13, 15, (s32)b->hp);
-            text_draw(16, 15, "/");
-            text_draw_int(17, 15, (s32)b->max_hp);
+    /* XP */
+    text_draw(16, 20, "XP:");
+    text_draw_int(19, 20, (s32)u->xp);
 
-            /* Training progress */
-            if (b->training != 0xFF) {
-                u8 pct = (u8)((b->train_progress * 10) / b->train_time_total);
-                text_draw(20, 15, "Tr:");
-                text_draw_int(23, 15, (s32)pct);
-                text_draw(24, 15, "0%");
-            }
-        }
+    /* Status effects */
+    if (u->status) {
+        if (u->status & STATUS_POISON) text_draw_colored(23, 20, "PSN", 2);
+        if (u->status & STATUS_SLEEP) text_draw_colored(23, 20, "SLP", 5);
+        if (u->status & STATUS_BOOST) text_draw_colored(23, 20, "BST", 3);
+        if (u->status & STATUS_SHIELD) text_draw_colored(23, 20, "SHD", 1);
+    }
+
+    /* Faction indicator */
+    if (u->faction == FACTION_ENEMY) {
+        text_draw_colored(26, 18, "ENEMY", 2);
+    }
+
+    /* Commander marker */
+    if (u->is_commander) {
+        text_draw_colored(26, 19, "CMDR", 4);
     }
 }

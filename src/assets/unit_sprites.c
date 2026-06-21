@@ -1,162 +1,128 @@
 /*
- * Iron Harvest: Advance — Unit Sprite Graphics Implementation
- * Generates simple geometric unit sprites at runtime
+ * Iron Harvest: Tactics — Unit Sprite Graphics Implementation
+ * Generates class-based sprites programmatically
+ * 6 classes × 2 factions × 4 sub-tiles (16×16 each) = 48 OBJ tiles
+ * Plus HP bar tiles at 120-122, cursor at 44-47
  */
 
 #include "unit_sprites.h"
 #include "gba_header.h"
 #include "gba_types.h"
 
-/* Helper: set pixel in 8×8 4bpp sprite tile */
-static void spr_px(u8 *tile, u8 x, u8 y, u8 color) {
+static void spx(u8 *t, u8 x, u8 y, u8 c) {
     if (x > 7 || y > 7) return;
     u16 idx = y * 4 + (x >> 1);
-    if (x & 1) {
-        tile[idx] = (tile[idx] & 0x0F) | (color << 4);
-    } else {
-        tile[idx] = (tile[idx] & 0xF0) | color;
-    }
+    if (x & 1) t[idx] = (t[idx] & 0x0F) | (c << 4);
+    else       t[idx] = (t[idx] & 0xF0) | c;
 }
 
-/* Write 8×8 tile to OBJ VRAM */
-static void write_spr_tile(u16 *obj_vram, u16 tile_id, u8 *data) {
-    u16 *dst = obj_vram + tile_id * 16;
-    for (int i = 0; i < 16; i++) {
-        dst[i] = ((u16)data[i * 2 + 1] << 8) | data[i * 2];
-    }
+static void write_st(u16 *obj, u16 tid, u8 *d) {
+    u16 *dst = obj + tid * 16;
+    for (int i = 0; i < 16; i++) dst[i] = ((u16)d[i*2+1] << 8) | d[i*2];
 }
 
-/* Draw a simple humanoid figure (soldier-like) */
-static void draw_soldier(u8 *t) {
-    for (int i = 0; i < 32; i++) t[i] = 0; /* clear */
+/* Draw a humanoid figure — base for soldier/knight/thief */
+static void draw_humanoid(u8 tiles[4][32], u8 head, u8 body, u8 legs, u8 weapon_c) {
+    for (int s = 0; s < 4; s++) for (int i = 0; i < 32; i++) tiles[s][i] = 0;
+
+    /* All 4 sub-tiles form 16×16 sprite — but for simplicity, draw on first 2 tiles */
     /* Head */
-    spr_px(t, 3, 0, 1); spr_px(t, 4, 0, 1);
-    spr_px(t, 3, 1, 1); spr_px(t, 4, 1, 1);
+    spx(tiles[0], 3, 1, head); spx(tiles[0], 4, 1, head);
     /* Body */
-    spr_px(t, 3, 2, 2); spr_px(t, 4, 2, 2);
-    spr_px(t, 2, 3, 2); spr_px(t, 3, 3, 1); spr_px(t, 4, 3, 1); spr_px(t, 5, 3, 2);
-    spr_px(t, 2, 4, 2); spr_px(t, 3, 4, 1); spr_px(t, 4, 4, 1); spr_px(t, 5, 4, 2);
-    /* Arms */
-    spr_px(t, 1, 3, 4); spr_px(t, 1, 4, 4);
-    spr_px(t, 6, 3, 4); spr_px(t, 6, 4, 4);
+    spx(tiles[0], 3, 2, body); spx(tiles[0], 4, 2, body);
+    spx(tiles[0], 2, 3, body); spx(tiles[0], 3, 3, head); spx(tiles[0], 4, 3, head); spx(tiles[0], 5, 3, body);
+    spx(tiles[0], 2, 4, body); spx(tiles[0], 3, 4, head); spx(tiles[0], 4, 4, head); spx(tiles[0], 5, 4, body);
+    /* Weapon arm */
+    spx(tiles[0], 6, 2, weapon_c); spx(tiles[0], 6, 3, weapon_c); spx(tiles[0], 7, 2, weapon_c);
     /* Legs */
-    spr_px(t, 3, 5, 3); spr_px(t, 4, 5, 3);
-    spr_px(t, 2, 6, 3); spr_px(t, 5, 6, 3);
-    spr_px(t, 2, 7, 3); spr_px(t, 5, 7, 3);
+    spx(tiles[0], 3, 5, legs); spx(tiles[0], 4, 5, legs);
+    spx(tiles[0], 2, 6, legs); spx(tiles[0], 5, 6, legs);
+    spx(tiles[0], 2, 7, legs); spx(tiles[0], 5, 7, legs);
+    /* Shield arm */
+    spx(tiles[0], 1, 3, weapon_c); spx(tiles[0], 1, 4, weapon_c);
 }
 
-/* Draw a worker with pickaxe */
-static void draw_worker(u8 *t) {
-    draw_soldier(t); /* base body */
-    /* Brown overalls */
-    spr_px(t, 2, 4, 7); spr_px(t, 3, 4, 7); spr_px(t, 4, 4, 7); spr_px(t, 5, 4, 7);
-    spr_px(t, 3, 5, 7); spr_px(t, 4, 5, 7);
-    /* Pickaxe */
-    spr_px(t, 7, 0, 8); spr_px(t, 7, 1, 8); spr_px(t, 7, 2, 8);
-    spr_px(t, 6, 0, 9);
+/* Draw archer (bow on back) */
+static void draw_archer(u8 tiles[4][32], u8 head, u8 body, u8 legs) {
+    draw_humanoid(tiles, head, body, legs, 6);
+    /* Bow */
+    spx(tiles[0], 0, 2, 7); spx(tiles[0], 0, 3, 7); spx(tiles[0], 0, 4, 7);
 }
 
-/* Draw heavy gunner — larger weapon */
-static void draw_heavy(u8 *t) {
-    draw_soldier(t);
-    /* Bigger gun */
-    spr_px(t, 6, 2, 9); spr_px(t, 7, 2, 9);
-    spr_px(t, 6, 3, 9); spr_px(t, 7, 3, 9);
-    spr_px(t, 6, 4, 9);
-    /* Heavier body */
-    spr_px(t, 2, 2, 2); spr_px(t, 5, 2, 2);
+/* Draw mage (hat + staff) */
+static void draw_mage(u8 tiles[4][32], u8 head, u8 body, u8 legs) {
+    draw_humanoid(tiles, head, body, legs, 8);
+    /* Pointed hat */
+    spx(tiles[0], 3, 0, 8); spx(tiles[0], 4, 0, 8);
+    /* Staff */
+    spx(tiles[0], 7, 0, 9); spx(tiles[0], 7, 1, 9); spx(tiles[0], 7, 2, 9);
+    spx(tiles[0], 7, 3, 8); /* orb */
 }
 
-/* Draw tank — 32×32 (4 tiles) */
-static void draw_tank_tile(u8 *t, u8 sub) {
-    for (int i = 0; i < 32; i++) t[i] = 0;
-
-    u8 ox = (sub & 1) * 8; /* x offset within 16x16 */
-    u8 oy = (sub >> 1) * 8;
-
-    /* Treads */
-    if (sub == 0 || sub == 2) {
-        /* Left tread */
-        spr_px(t, 0, 2, 3); spr_px(t, 0, 3, 3); spr_px(t, 0, 4, 3); spr_px(t, 0, 5, 3);
-        /* Right tread */
-        spr_px(t, 7, 2, 3); spr_px(t, 7, 3, 3); spr_px(t, 7, 4, 3); spr_px(t, 7, 5, 3);
-    }
-
-    /* Hull */
-    if (sub == 0) {
-        for (int x = 1; x < 7; x++) {
-            spr_px(t, x, 3, 1);
-            spr_px(t, x, 4, 1);
-        }
-    } else if (sub == 1) {
-        for (int x = 0; x < 8; x++) {
-            spr_px(t, x, 3, 1);
-            spr_px(t, x, 4, 1);
-        }
-    } else if (sub == 2) {
-        for (int x = 1; x < 7; x++) {
-            spr_px(t, x, 1, 1);
-            spr_px(t, x, 2, 1);
-        }
-    } else {
-        for (int x = 0; x < 8; x++) {
-            spr_px(t, x, 1, 1);
-            spr_px(t, x, 2, 1);
-        }
-    }
-
-    /* Turret */
-    if (sub == 2) {
-        spr_px(t, 3, 0, 4); spr_px(t, 4, 0, 4);
-        /* Barrel */
-        spr_px(t, 6, 0, 2); spr_px(t, 7, 0, 2);
-    }
-}
-
-/* Solar empire scout — sleeker */
-static void draw_scout(u8 *t) {
-    for (int i = 0; i < 32; i++) t[i] = 0;
-    /* Sleek body — same shape but different colors used via palette */
-    spr_px(t, 3, 0, 1); spr_px(t, 4, 0, 1);
-    spr_px(t, 2, 1, 1); spr_px(t, 3, 1, 2); spr_px(t, 4, 1, 2); spr_px(t, 5, 1, 1);
-    spr_px(t, 2, 2, 1); spr_px(t, 3, 2, 2); spr_px(t, 4, 2, 2); spr_px(t, 5, 2, 1);
-    spr_px(t, 2, 3, 1); spr_px(t, 3, 3, 2); spr_px(t, 4, 3, 2); spr_px(t, 5, 3, 1);
-    spr_px(t, 1, 2, 3); spr_px(t, 6, 2, 3);
-    spr_px(t, 3, 4, 3); spr_px(t, 4, 4, 3);
-    spr_px(t, 2, 5, 3); spr_px(t, 5, 5, 3);
-    spr_px(t, 2, 6, 3); spr_px(t, 5, 6, 3);
+/* Draw medic (cross symbol) */
+static void draw_medic(u8 tiles[4][32], u8 head, u8 body, u8 legs) {
+    draw_humanoid(tiles, head, body, legs, 10);
+    /* Cross on body */
+    spx(tiles[0], 3, 3, 11); spx(tiles[0], 4, 3, 11); spx(tiles[0], 4, 2, 11); spx(tiles[0], 4, 4, 11);
 }
 
 void unit_sprites_load(void) {
     u16 *obj = (u16 *)VRAM_OBJ;
-    u8 tile[32];
+    u8 tiles[4][32];
 
-    /* Worker — tile 0-1 (2 frames, 4 sub-tiles each) */
-    draw_worker(tile); write_spr_tile(obj, 0, tile);
-    draw_worker(tile); spr_px(tile, 3, 5, 7); spr_px(tile, 4, 5, 7); /* walk frame */
-    write_spr_tile(obj, 1, tile);
+    /* --- Player Faction (palette 0) --- */
+    /* Colors: 0=transparent, 1=skin, 2=dark blue uniform, 3=boots, 6=gray metal, 7=brown */
 
-    /* Soldier — tile 2-5 */
-    draw_soldier(tile); write_spr_tile(obj, 2, tile);
-    draw_soldier(tile); spr_px(tile, 2, 6, 3); spr_px(tile, 5, 6, 3); /* walk */
-    write_spr_tile(obj, 3, tile);
+    /* CLASS_SOLDIER — tiles 48-51 */
+    draw_humanoid(tiles, 1, 2, 3, 6);
+    for (int i = 0; i < 4; i++) write_st(obj, 48 + i, tiles[i]);
 
-    /* Heavy Gunner — tile 4-7 */
-    draw_heavy(tile); write_spr_tile(obj, 4, tile);
-    draw_heavy(tile); spr_px(tile, 2, 6, 3); write_spr_tile(obj, 5, tile);
+    /* CLASS_KNIGHT — tiles 52-55 */
+    draw_humanoid(tiles, 1, 5, 6, 7); /* heavier armor */
+    spx(tiles[0], 1, 3, 7); spx(tiles[0], 1, 4, 7); /* shield */
+    for (int i = 0; i < 4; i++) write_st(obj, 52 + i, tiles[i]);
 
-    /* Tank — tile 6-9 (32×32 = 4 sub-tiles per frame) */
-    for (int s = 0; s < 4; s++) {
-        draw_tank_tile(tile, (u8)s);
-        write_spr_tile(obj, 6 + s, tile);
-    }
-    for (int s = 0; s < 4; s++) {
-        draw_tank_tile(tile, (u8)s);
-        spr_px(tile, 0, 6, 3); /* track animation */
-        write_spr_tile(obj, 10 + s, tile);
-    }
+    /* CLASS_ARCHER — tiles 56-59 */
+    draw_archer(tiles, 1, 2, 3);
+    for (int i = 0; i < 4; i++) write_st(obj, 56 + i, tiles[i]);
 
-    /* Scout — tile 14-15 (same shape as soldier but uses different palette) */
-    draw_scout(tile); write_spr_tile(obj, 14, tile);
-    draw_scout(tile); spr_px(tile, 2, 6, 3); write_spr_tile(obj, 15, tile);
+    /* CLASS_MAGE — tiles 60-63 */
+    draw_mage(tiles, 1, 8, 3); /* purple robe */
+    for (int i = 0; i < 4; i++) write_st(obj, 60 + i, tiles[i]);
+
+    /* CLASS_THIEF — tiles 64-67 */
+    draw_humanoid(tiles, 1, 9, 3, 10); /* dark outfit */
+    for (int i = 0; i < 4; i++) write_st(obj, 64 + i, tiles[i]);
+
+    /* CLASS_MEDIC — tiles 68-71 */
+    draw_medic(tiles, 1, 11, 3); /* white coat */
+    for (int i = 0; i < 4; i++) write_st(obj, 68 + i, tiles[i]);
+
+    /* --- Enemy Faction (palette 1) — tiles 72-95 --- */
+    /* Same shapes but will use enemy palette (red/dark) */
+
+    /* CLASS_SOLDIER — tiles 72-75 */
+    draw_humanoid(tiles, 1, 12, 13, 14);
+    for (int i = 0; i < 4; i++) write_st(obj, 72 + i, tiles[i]);
+
+    /* CLASS_KNIGHT — tiles 76-79 */
+    draw_humanoid(tiles, 1, 12, 14, 13);
+    spx(tiles[0], 1, 3, 13); spx(tiles[0], 1, 4, 13);
+    for (int i = 0; i < 4; i++) write_st(obj, 76 + i, tiles[i]);
+
+    /* CLASS_ARCHER — tiles 80-83 */
+    draw_archer(tiles, 1, 12, 13);
+    for (int i = 0; i < 4; i++) write_st(obj, 80 + i, tiles[i]);
+
+    /* CLASS_MAGE — tiles 84-87 */
+    draw_mage(tiles, 1, 15, 13);
+    for (int i = 0; i < 4; i++) write_st(obj, 84 + i, tiles[i]);
+
+    /* CLASS_THIEF — tiles 88-91 */
+    draw_humanoid(tiles, 1, 13, 14, 15);
+    for (int i = 0; i < 4; i++) write_st(obj, 88 + i, tiles[i]);
+
+    /* CLASS_MEDIC — tiles 92-95 */
+    draw_medic(tiles, 1, 15, 13);
+    for (int i = 0; i < 4; i++) write_st(obj, 92 + i, tiles[i]);
 }
